@@ -122,8 +122,54 @@ test('new design creates exactly 15%, all buyers, quantity two, then verifies sc
   const input=calls[0].v.input;
   assert.deepEqual(input.context,{all:'ALL'});
   assert.equal(input.customerGets.value.percentage,0.15);
+  assert.deepEqual(input.combinesWith,{productDiscounts:true,orderDiscounts:false,shippingDiscounts:true});
   assert.deepEqual(input.minimumRequirement,{quantity:{greaterThanOrEqualToQuantity:'2'}});
   assert.deepEqual(input.customerGets.items.products.productsToAdd,farmer.productIds);
+});
+const layers = {...identity('design:Layers-Bruiser-Camo'), productIds:[pid(4),pid(5),pid(6)]};
+const exclusive = {productDiscounts:false,orderDiscounts:false,shippingDiscounts:false};
+test('a new Layers design discounts any two matching units, with all combinations off',async()=>{
+  const calls=[];
+  const client=async(q,v)=>{
+    calls.push({q,v});
+    if(q===mutations.create)return {discountCodeBasicCreate:ok};
+    if(q===queries.code)return {codeDiscountNodeByCode:existing(layers,layers.productIds,{combinesWith:exclusive})};
+    throw new Error('Unexpected request');
+  };
+  const plan={entries:[{design:layers,existing:null,action:'create',add:layers.productIds,remove:[]}]};
+  const result=await applyPlan(client,plan,{apply:true});
+  const input=calls[0].v.input;
+  assert.deepEqual(input.combinesWith,exclusive);
+  assert.equal(input.code,'CS-DESIGN15-LAYERS-BRUISER-CAMO-EC36401B');
+  assert.deepEqual(input.context,{all:'ALL'});
+  assert.equal(input.minimumRequirement.quantity.greaterThanOrEqualToQuantity,'2');
+  assert.equal(input.customerGets.value.percentage,0.15);
+  assert.deepEqual(input.customerGets.items.products.productsToAdd,layers.productIds);
+  assert.equal(result.writes,1);
+});
+test('mixed-case Layers tags are exclusive while legacy designs keep their current rules',async()=>{
+  const items=[farmer, layers, {...identity('design:LayersOfSnow'),productIds:[pid(7)]}];
+  const codes=items.map(d=>existing(d,d.productIds,d===layers?{combinesWith:exclusive}:{}));
+  const client=async(q,v)=>{
+    if(q===queries.products)return {products:page(items.flatMap(d=>d.productIds.map(id=>({id,tags:[d.tag.toUpperCase()]}))))};
+    if(q===queries.discounts)return {discountNodes:page(codes.map(n=>({discount:n.codeDiscount})))};
+    if(q===queries.code)return {codeDiscountNodeByCode:codes.find(n=>n.codeDiscount.codes.nodes[0].code===v.code)};
+    throw new Error('Unexpected mutation');
+  };
+  const result=await applyPlan(client,await planSync(client),{apply:true});
+  assert.equal(result.unchanged,3);
+  assert.equal(result.writes,0);
+});
+for(const override of [
+  {productDiscounts:true},{shippingDiscounts:true},{orderDiscounts:true},
+  {productDiscountsWithTagsOnSameCartLine:['exception']},
+]) test('Layers refuses an unexpected combination: '+Object.keys(override)[0],async()=>{
+  const codeDiscountNodeByCode=existing(layers,layers.productIds,{combinesWith:{...exclusive,...override}});
+  await assert.rejects(readScope(async()=>({codeDiscountNodeByCode}),layers),/CONFIGURATION_CONFLICT/);
+});
+test('existing designs cannot silently switch to the exclusive policy',async()=>{
+  const codeDiscountNodeByCode=existing(farmer,farmer.productIds,{combinesWith:exclusive});
+  await assert.rejects(readScope(async()=>({codeDiscountNodeByCode}),farmer),/CONFIGURATION_CONFLICT/);
 });
 test('a large design batches IDs at 250 and verifies the full scope',async()=>{
   const ids=Array.from({length:501},(_,i)=>pid(i+1)).sort();

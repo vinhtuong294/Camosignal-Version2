@@ -19,6 +19,19 @@ export function identity(value) {
   return { tag, canonical, code: `CS-DESIGN15-${slug.toUpperCase()}-${(hash >>> 0).toString(16).padStart(8, '0').toUpperCase()}` };
 }
 
+// Only the standalone layering designs use the exclusive promotion. Keep
+// the existing combination policy for all other designs, including combos.
+function combinationsFor(design) {
+  const exclusive = design.canonical.startsWith('design:layers-');
+  return {productDiscounts: !exclusive, orderDiscounts: false, shippingDiscounts: !exclusive};
+}
+
+function matchesCombinations(design, actual) {
+  const expected = combinationsFor(design);
+  return Object.entries(expected).every(([key, value]) => actual?.[key] === value) &&
+    (expected.productDiscounts || !actual?.productDiscountsWithTagsOnSameCartLine?.length);
+}
+
 export const queries = {
   access: `query DesignSyncAccess { shop { myshopifyDomain } currentAppInstallation { app { id title } accessScopes { handle } } }`,
   products: `query DesignSyncProducts($after: String) {
@@ -36,7 +49,7 @@ export const queries = {
     codeDiscountNodeByCode(code: $code) { id codeDiscount {
       __typename ... on DiscountCodeBasic {
         title endsAt usageLimit appliesOncePerCustomer context { __typename }
-        combinesWith { productDiscounts orderDiscounts shippingDiscounts }
+        combinesWith { productDiscounts orderDiscounts shippingDiscounts productDiscountsWithTagsOnSameCartLine }
         codes(first: 2) { nodes { code } }
         minimumRequirement { ... on DiscountMinimumQuantity { greaterThanOrEqualToQuantity } }
         customerGets {
@@ -189,7 +202,7 @@ export async function readScope(graphql, design) {
         String(discount.minimumRequirement?.greaterThanOrEqualToQuantity) !== '2' ||
         items?.__typename !== 'DiscountProducts' || !items.products || items.productVariants?.nodes.length ||
         discount.context?.__typename !== 'DiscountBuyerSelectionAll' || discount.usageLimit !== null || discount.appliesOncePerCustomer !== false ||
-        discount.combinesWith?.productDiscounts !== true || discount.combinesWith?.orderDiscounts !== false || discount.combinesWith?.shippingDiscounts !== true) fail('MANAGED_CODE_CONFIGURATION_CONFLICT');
+        !matchesCombinations(design, discount.combinesWith)) fail('MANAGED_CODE_CONFIGURATION_CONFLICT');
     const next = nextCursor(items.products, after);
     if (result && result.id !== node.id) fail('DISCOUNT_CHANGED_DURING_READ');
     result = {id: node.id, endsAt: discount.endsAt};
@@ -247,7 +260,7 @@ export async function applyPlan(graphql, plan, {apply = false, now = new Date()}
         startsAt: now.toISOString(), context: {all: 'ALL'},
         customerGets: {value: {percentage: 0.15}, items: {products: {productsToAdd: add.slice(0, 250)}}},
         minimumRequirement: {quantity: {greaterThanOrEqualToQuantity: '2'}},
-        combinesWith: {productDiscounts: true, orderDiscounts: false, shippingDiscounts: true},
+        combinesWith: combinationsFor(design),
         appliesOncePerCustomer: false,
       };
       id = assertWrite((await graphql(mutations.create, {input})).discountCodeBasicCreate);
